@@ -245,7 +245,7 @@ class EactaStudentFee(models.Model):
         }
 
     def action_create_invoice(self):
-        Journal = self.env['account.journal']
+        Journal = self.env['account.journal'].sudo()
         for fee in self:
             if not fee.move_id and not fee.is_cancelled:
                 sale_journal = Journal.search([
@@ -269,7 +269,7 @@ class EactaStudentFee(models.Model):
         """Intégration automatique avec account.move."""
         if 'account.move' not in self.env:
             return
-        Journal = self.env['account.journal']
+        Journal = self.env['account.journal'].sudo()
         for fee in self:
             if fee.move_id or not fee.amount_total or fee.is_cancelled:
                 continue
@@ -306,12 +306,34 @@ class EactaStudentFee(models.Model):
                 })],
             }
             try:
-                move = self.env['account.move'].create(move_vals)
-                fee.move_id = move.id
+                # sudo : le comptable de l'école n'a pas forcément les droits de comptabilité Odoo
+                with self.env.cr.savepoint():
+                    move = self.env['account.move'].sudo().with_company(fee.company_id).create(move_vals)
+                    fee.move_id = move.id
                 fee.message_post(body=f"Facture client {move.name or ''} générée avec succès.")
             except Exception as e:
                 # Log non-fatal error in chatter
                 fee.message_post(body=f"Création de la facture client différée : {str(e)}")
+
+    def _reconcile_account_payments(self):
+        """Rapproche les remboursements avec les paiements, puis le solde des paiements avec la facture."""
+        self.ensure_one()
+
+        def open_lines(moves, account=None):
+            return moves.line_ids.filtered(
+                lambda l: l.account_id.account_type == 'asset_receivable' and l.parent_state == 'posted'
+                and not l.reconciled and (not account or l.account_id == account))
+
+        payments = self.payment_ids.account_payment_id.filtered(lambda p: p.state in ('in_process', 'paid'))
+        refunds = payments.filtered(lambda p: p.payment_type == 'outbound')
+        if refunds:
+            payments.move_id.line_ids.filtered(
+                lambda l: l.account_id.account_type == 'asset_receivable').remove_move_reconcile()
+        for moves in ([payments.move_id] if refunds else []) + [payments.move_id | self.move_id]:
+            for account in open_lines(moves).account_id:
+                lines = open_lines(moves, account)
+                if len(lines) > 1:
+                    lines.reconcile()
 
     def _add_late_fee_to_invoice(self, penalty):
         """Répercute la pénalité sur la facture client pour garder frais et comptabilité alignés."""
@@ -426,6 +448,8 @@ class EactaFeePayment(models.Model):
     received_by = fields.Many2one('res.users', string='Encaissé / Traité par', default=lambda self: self.env.user,
                                   readonly=True)
     note = fields.Char(string='Remarque')
+    account_payment_id = fields.Many2one('account.payment', string='Paiement comptable', readonly=True, copy=False,
+                                         index='btree_not_null')
 
     @api.constrains('amount', 'fee_id', 'payment_type', 'refund_payment_id')
     def _check_amount(self):
@@ -475,6 +499,11 @@ class EactaFeePayment(models.Model):
                 "Le montant d'un paiement ou d'un remboursement ne peut jamais être modifié après sa création. "
                 "Veuillez enregistrer une opération de contre-passation (remboursement) si nécessaire."
             )
+        if any(k in vals for k in ('fee_id', 'payment_type', 'date', 'method')) \
+                and any(payment.sudo().account_payment_id for payment in self):
+            raise UserError(
+                "Ce paiement est déjà enregistré en comptabilité : enregistrez un remboursement puis un nouveau paiement."
+            )
         if any(k in vals for k in ('fee_id', 'student_id', 'payment_type')):
             if not self.env.user.has_group('eacta_school.group_eacta_school_manager'):
                 raise UserError("Seul un administrateur peut modifier les informations d'un paiement existant.")
@@ -500,45 +529,86 @@ class EactaFeePayment(models.Model):
             },
         }
 
+    def unlink(self):
+        if any(payment.sudo().account_payment_id for payment in self):
+            raise UserError("Ce paiement est déjà enregistré en comptabilité : enregistrez plutôt un remboursement.")
+        return super().unlink()
+
+    def action_sync_accounting(self):
+        """Envoie en comptabilité les paiements qui n'y sont pas encore (anciens paiements, échecs)."""
+        self.check_access('write')
+        self._sync_account_payment()
+        missing = self.filtered(lambda p: not p.sudo().account_payment_id)
+        done = len(self) - len(missing)
+        message = f"{done} paiement(s) en comptabilité."
+        if missing:
+            message += f" {len(missing)} non envoyé(s) : voir l'historique des frais concernés."
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'type': 'warning' if missing else 'success',
+                'message': message,
+                'next': {'type': 'ir.actions.act_window_close'},
+            },
+        }
+
+    def _get_account_journal(self):
+        """Journal de caisse pour les espèces, journal de banque pour le reste (l'un à défaut de l'autre)."""
+        self.ensure_one()
+        journals = self.env['account.journal'].search([
+            ('type', 'in', ('bank', 'cash')),
+            ('company_id', '=', self.fee_id.company_id.id),
+        ])
+        wanted = 'cash' if self.method == 'cash' else 'bank'
+        return journals.filtered(lambda j: j.type == wanted)[:1] or journals[:1]
+
     def _sync_account_payment(self):
-        """Enregistre le paiement dans le module account si présent."""
-        if 'account.payment' not in self.env:
-            return
-        for payment in self:
-            fee = payment.fee_id
-            if not fee.move_id:
+        """Comptabilise chaque paiement et le rapproche de la facture des frais.
+
+        Exécuté en sudo : le comptable de l'école n'a pas forcément les droits de comptabilité Odoo.
+        Un échec n'empêche jamais d'encaisser : il est signalé dans l'historique des frais.
+        """
+        for payment in self.sudo().sorted(lambda p: (p.date, p.id)):
+            if payment.account_payment_id:
                 continue
-            partner = fee.parent_id or (fee.student_id.parent_ids[:1] if fee.student_id else False)
-            if not partner and fee.student_id and fee.student_id.partner_id:
-                partner = fee.student_id.partner_id
-            if not partner:
+            fee = payment.fee_id
+            payment = payment.with_company(fee.company_id)
+            journal = payment._get_account_journal()
+            if not fee.move_id:
+                fee._sync_account_invoice()
+            if not journal or not fee.move_id:
+                fee.message_post(body=f"Paiement {payment.name} non comptabilisé : facture ou journal manquant.")
                 continue
             try:
-                if fee.move_id.state == 'draft':
-                    try:
-                        fee.move_id.action_post()
-                    except Exception:
-                        _logger.warning("Validation de la facture %s impossible", fee.move_id.display_name, exc_info=True)
-                journal = self.env['account.journal'].search([
-                    ('type', 'in', ('bank', 'cash')),
-                    ('company_id', '=', fee.company_id.id),
-                ], limit=1)
-                if not journal:
-                    continue
-                pay_type = 'outbound' if payment.payment_type == 'refund' else 'inbound'
-                currency = payment.currency_id or fee.currency_id or _get_school_currency(self.env)
-                self.env['account.payment'].create({
-                    'payment_type': pay_type,
-                    'partner_type': 'customer',
-                    'partner_id': partner.id,
-                    'amount': payment.amount,
-                    'date': payment.date,
-                    'currency_id': currency.id,
-                    'journal_id': journal.id,
-                    'ref': f"{payment.name} - {fee.name}",
-                })
-            except Exception:
+                with self.env.cr.savepoint():
+                    payment._create_account_payment(journal)
+            except Exception as e:
+                payment.invalidate_recordset(['account_payment_id'])
                 _logger.warning("Synchronisation comptable du paiement %s impossible", payment.name, exc_info=True)
+                fee.message_post(body=f"Paiement {payment.name} non comptabilisé : {e}")
+
+    def _create_account_payment(self, journal):
+        self.ensure_one()
+        fee = self.fee_id
+        invoice = fee.move_id
+        if invoice.state == 'draft':
+            invoice.action_post()
+        is_refund = self.payment_type == 'refund'
+        account_payment = self.env['account.payment'].create({
+            'payment_type': 'outbound' if is_refund else 'inbound',
+            'partner_type': 'customer',
+            'partner_id': invoice.partner_id.id,
+            'amount': self.amount,
+            'date': self.date,
+            'currency_id': (self.currency_id or invoice.currency_id).id,
+            'journal_id': journal.id,
+            'memo': f"{self.name} - {fee.name}",
+            'invoice_ids': [] if is_refund else [(6, 0, invoice.ids)],
+        })
+        account_payment.action_post()
+        self.account_payment_id = account_payment
+        fee._reconcile_account_payments()
 
     def action_print_receipt(self):
         return self.env.ref('eacta_school.action_report_fee_receipt').report_action(self)

@@ -236,6 +236,10 @@
         <field name="model">eacta.fee.payment</field>
         <field name="arch" type="xml">
             <list string="Paiements" sample="1" create="0">
+                <header>
+                    <button name="action_sync_accounting" string="Envoyer en comptabilité" type="object"
+                            groups="eacta_school.group_eacta_school_manager,eacta_school.group_eacta_school_finance"/>
+                </header>
                 <field name="name"/>
                 <field name="date"/>
                 <field name="payment_type" widget="badge"
@@ -249,6 +253,7 @@
                 <field name="amount" sum="Total"/>
                 <field name="currency_id" column_invisible="1"/>
                 <field name="received_by" optional="show"/>
+                <field name="account_payment_id" optional="hide"/>
                 <button name="action_print_receipt" type="object" icon="fa-print" title="Reçu" class="btn-link"/>
             </list>
         </field>
@@ -265,6 +270,9 @@
                     <button name="action_create_refund" string="Créer un remboursement" type="object" icon="fa-undo"
                             invisible="payment_type != 'payment' or not id"
                             groups="eacta_school.group_eacta_school_manager,eacta_school.group_eacta_school_finance"/>
+                    <button name="action_sync_accounting" string="Envoyer en comptabilité" type="object" icon="fa-book"
+                            invisible="account_payment_id or not id"
+                            groups="eacta_school.group_eacta_school_manager,eacta_school.group_eacta_school_finance"/>
                 </header>
                 <sheet>
                     <div class="oe_title" invisible="not id">
@@ -279,12 +287,13 @@
                             <field name="fee_type_id"/>
                         </group>
                         <group>
-                            <field name="date"/>
-                            <field name="amount"/>
+                            <field name="date" readonly="account_payment_id"/>
+                            <field name="amount" readonly="id"/>
                             <field name="currency_id" invisible="1"/>
-                            <field name="method"/>
+                            <field name="method" readonly="account_payment_id"/>
                             <field name="reference" invisible="method == 'cash'"/>
                             <field name="note"/>
+                            <field name="account_payment_id" invisible="not account_payment_id"/>
                         </group>
                     </group>
                 </sheet>
@@ -303,6 +312,8 @@
                 <field name="class_id"/>
                 <filter string="Paiements" name="payments_only" domain="[('payment_type', '=', 'payment')]"/>
                 <filter string="Remboursements" name="refunds_only" domain="[('payment_type', '=', 'refund')]"/>
+                <separator/>
+                <filter string="Non comptabilisés" name="not_in_accounting" domain="[('account_payment_id', '=', False)]"/>
                 <separator/>
                 <filter string="Date" name="filter_date" date="date"/>
                 <group expand="0" string="Regrouper par">

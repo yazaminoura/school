@@ -1,6 +1,6 @@
 {
     'name': 'NR School',
-    'version': '18.0.6.0',
+    'version': '18.0.6.1',
     'summary': 'Gestion scolaire : élèves, classes, cours, examens, notes, assiduité et attestations',
     'description': """
 NR School - Gestion scolaire
