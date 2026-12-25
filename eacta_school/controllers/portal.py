@@ -251,7 +251,7 @@ class SchoolCustomerPortal(CustomerPortal):
         grades = request.env['eacta.course.grade'].search([
             ('student_id', '=', student.id),
             ('state', '=', 'published'),
-        ], order='id desc')
+        ], order='id desc').sudo()  # filtré par les droits du parent ; sudo pour lire l'examen lié
 
         results = request.env['eacta.student.result'].search([
             ('student_id', '=', student.id),
@@ -318,7 +318,7 @@ class SchoolCustomerPortal(CustomerPortal):
             'total_invoiced': total_invoiced,
             'total_paid': total_paid,
             'total_due': total_due,
-            'currency': fees[:1].currency_id if fees else False,
+            'currency': fees[:1].currency_id,
             'subpage_slug': 'fees',
             'page_name': 'student_fees',
         })

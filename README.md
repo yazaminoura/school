@@ -166,6 +166,10 @@ python odoo-bin -c odoo.conf -d school_test -u eacta_school,eacta_bibliotheque,e
 | `parent.alami@demo.nrschool.com` | Parent d'élève | Accès portail pour consulter les dossiers de ses enfants |
 | `david.moreau@demo.nrschool.com` | Élève | Accès portail étudiant (planning, bulletins, badge QR) |
 
+> [!IMPORTANT]
+> Les comptes parents et élève de démonstration sont créés **sans mot de passe** : définissez-en un depuis
+> *Paramètres > Utilisateurs > Action > Modifier le mot de passe* avant de vous connecter.
+
 ---
 
 ## 8. Licence

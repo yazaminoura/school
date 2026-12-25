@@ -509,7 +509,7 @@
                                                 <span t-if="cls.id == student.current_class_id.id" class="badge bg-primary ms-1">Actuelle</span>
                                             </td>
                                             <td><t t-out="cls.academic_year_id.name or cls.year or '-'"/></td>
-                                            <td><t t-out="cls.level_id.name or '-'"/></td>
+                                            <td><t t-out="cls.sudo().level_id.name or '-'"/></td>
                                             <td><t t-out="cls.teacher_id.name or 'Non assigné'"/></td>
                                             <td class="text-end">
                                                 <span t-if="cls.id == student.current_class_id.id" class="badge bg-success">En cours</span>
@@ -716,9 +716,10 @@
                                             <td><t t-out="res.term_id.name or res.term_key"/></td>
                                             <td><strong class="text-primary"><t t-out="'%.2f' % res.average"/> / 20</strong></td>
                                             <td>
-                                                <span t-attf-class="badge #{'bg-success' if res.mention in ('felicitations', 'encouragements') else 'bg-secondary'}">
-                                                    <t t-out="dict(res._fields['mention'].selection).get(res.mention)"/>
+                                                <span t-if="res.honor_mention" t-attf-class="badge #{'bg-success' if res.honor_mention in ('felicitations', 'compliments', 'encouragements') else 'bg-secondary'}">
+                                                    <t t-out="dict(res._fields['honor_mention'].selection).get(res.honor_mention)"/>
                                                 </span>
+                                                <t t-else="">-</t>
                                             </td>
                                             <td><strong><t t-out="res.rank"/></strong> / <t t-out="res.class_size"/></td>
                                             <td class="text-end">
@@ -762,7 +763,7 @@
                                             <td><strong><t t-out="grd.course_id.name"/></strong></td>
                                             <td><t t-out="grd.exam_id.name"/></td>
                                             <td><span class="badge bg-light text-dark border"><t t-out="dict(grd.exam_id._fields['exam_type'].selection).get(grd.exam_id.exam_type)"/></span></td>
-                                            <td><t t-out="grd.exam_weight or grd.course_id.coefficient or 1.0"/></td>
+                                            <td><t t-out="grd.coefficient or 1.0"/></td>
                                             <td class="text-end">
                                                 <t t-if="grd.status == 'graded'">
                                                     <span t-attf-class="badge #{'bg-success' if grd.grade &gt;= 10.0 else 'bg-danger'} fs-6 px-2 py-1">

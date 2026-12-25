@@ -41,3 +41,8 @@ class TestSchoolPWA(common.HttpCase):
         self.assertIn('nrschool-mobile-nav', res.text)
         self.assertIn('nrschool-pwa-install-banner', res.text)
         self.assertIn('nrschool-pwa-ios-modal', res.text)
+
+    def test_05_no_automatic_login_route(self):
+        """Aucune route ne doit connecter un visiteur sans mot de passe."""
+        res = self.url_open('/school/screenshot_auth')
+        self.assertEqual(res.status_code, 404)
